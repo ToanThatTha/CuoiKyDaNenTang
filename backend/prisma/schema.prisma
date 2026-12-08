@@ -1,0 +1,468 @@
+// Hệ thống đặt sân cầu lông — Prisma schema (MySQL)
+// Mọi DateTime lưu ở UTC; nghiệp vụ tính theo múi giờ Asia/Ho_Chi_Minh.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum Role {
+  CUSTOMER
+  STAFF // nhân viên của 1 cơ sở
+  MANAGER // quản lý (chủ) của 1 cơ sở
+  ADMIN // quản trị toàn hệ thống: tạo cơ sở, cấp tài khoản quản lý
+}
+
+enum UserStatus {
+  ACTIVE
+  RESTRICTED // bị hạn chế: chỉ được giữ tối đa 1 đơn chưa hoàn thành
+  LOCKED // bị khóa: không đăng nhập được
+}
+
+enum VenueStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CourtStatus {
+  ACTIVE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum BlockType {
+  MAINTENANCE
+  EVENT
+  OTHER
+}
+
+enum BookingStatus {
+  PENDING // chờ xác nhận
+  CONFIRMED // đã xác nhận
+  CHECKED_IN // khách đã đến
+  IN_USE // đang sử dụng sân
+  COMPLETED // hoàn thành
+  CANCELLED // đã hủy
+  REJECTED // bị từ chối
+}
+
+enum PaymentStatus {
+  UNPAID
+  DEPOSIT_PAID
+  PAID
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  VNPAY
+  BANK_TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  VOIDED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum SupportType {
+  RESCHEDULE
+  CANCEL
+  VIOLATION
+  OTHER
+}
+
+enum SupportStatus {
+  OPEN
+  ESCALATED // chuyển quản lý phê duyệt
+  APPROVED
+  REJECTED
+  RESOLVED
+}
+
+model User {
+  id               Int         @id @default(autoincrement())
+  fullName         String      @db.VarChar(120)
+  email            String?     @unique @db.VarChar(160)
+  phone            String?     @unique @db.VarChar(20)
+  passwordHash     String      @db.VarChar(100)
+  role             Role        @default(CUSTOMER)
+  status           UserStatus  @default(ACTIVE)
+  statusReason     String?     @db.VarChar(255)
+  avatarUrl        String?     @db.VarChar(255)
+  permissions      Json? // quyền theo nhiệm vụ riêng của nhân viên (ghi đè quyền mặc định của vai trò)
+  venueId          Int? // cơ sở mà STAFF/MANAGER thuộc về (ADMIN, CUSTOMER: null)
+  resetOtpHash     String?     @db.VarChar(100)
+  resetOtpExpires  DateTime?
+  resetOtpAttempts Int         @default(0)
+  lastLoginAt      DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  refreshTokens    RefreshToken[]
+  bookings         Booking[]        @relation("CustomerBookings")
+  createdBookings  Booking[]        @relation("BookingCreator")
+  notifications    Notification[]
+  reviews          Review[]
+  auditLogs        AuditLog[]
+  collectedPayments Payment[]       @relation("PaymentCollector")
+  supportRequests  SupportRequest[] @relation("SupportCustomer")
+  handledRequests  SupportRequest[] @relation("SupportHandler")
+  bookingLogs      BookingLog[]
+  courtBlocks      CourtBlock[]
+  promotionUsages  PromotionUsage[]
+  venue            Venue?           @relation("VenueMembers", fields: [venueId], references: [id])
+  venueStatuses    CustomerVenueStatus[] @relation("CustomerVenueStatusUser")
+
+  @@index([venueId])
+}
+
+/// Khóa / hạn chế khách hàng tại riêng một cơ sở (do quản lý cơ sở đó quyết định)
+model CustomerVenueStatus {
+  id          Int        @id @default(autoincrement())
+  userId      Int
+  venueId     Int
+  status      UserStatus // RESTRICTED | LOCKED
+  reason      String?    @db.VarChar(255)
+  updatedById Int?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  user  User  @relation("CustomerVenueStatusUser", fields: [userId], references: [id], onDelete: Cascade)
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([userId, venueId])
+}
+
+model RefreshToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  tokenHash String   @unique @db.VarChar(100)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Cơ sở (một quán có thể có nhiều cơ sở, mỗi cơ sở nhiều sân)
+model Venue {
+  id          Int         @id @default(autoincrement())
+  name        String      @db.VarChar(150)
+  address     String      @db.VarChar(255)
+  district    String?     @db.VarChar(100)
+  city        String?     @db.VarChar(100)
+  phone       String?     @db.VarChar(20)
+  description String?     @db.Text
+  rules       String?     @db.Text // nội quy
+  images      Json? // string[] url
+  amenities   Json? // string[]: ["Wifi","Gửi xe","Nước uống",...]
+  latitude    Float?
+  longitude   Float?
+  openTime    String      @default("06:00") @db.VarChar(5)
+  closeTime   String      @default("22:00") @db.VarChar(5)
+  status      VenueStatus @default(ACTIVE)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  courts           Court[]
+  priceRules       PriceRule[]
+  reviews          Review[]
+  members          User[]                @relation("VenueMembers")
+  customerStatuses CustomerVenueStatus[]
+  holidays         Holiday[]
+  promotions       Promotion[]
+  supportRequests  SupportRequest[]
+}
+
+model Court {
+  id          Int         @id @default(autoincrement())
+  venueId     Int
+  name        String      @db.VarChar(100)
+  courtType   String?     @db.VarChar(60) // thảm PVC, sàn gỗ...
+  description String?     @db.Text
+  images      Json?
+  status      CourtStatus @default(ACTIVE)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  venue      Venue        @relation(fields: [venueId], references: [id])
+  bookings   Booking[]
+  blocks     CourtBlock[]
+  priceRules PriceRule[]
+  reviews    Review[]
+
+  @@index([venueId])
+}
+
+/// Khóa sân theo khoảng thời gian (bảo trì, sự kiện)
+model CourtBlock {
+  id          Int       @id @default(autoincrement())
+  courtId     Int
+  type        BlockType @default(MAINTENANCE)
+  startAt     DateTime
+  endAt       DateTime
+  reason      String?   @db.VarChar(255)
+  createdById Int?
+  createdAt   DateTime  @default(now())
+
+  court     Court @relation(fields: [courtId], references: [id])
+  createdBy User? @relation(fields: [createdById], references: [id])
+
+  @@index([courtId, startAt, endAt])
+}
+
+/// Bảng giá theo sân/cơ sở, ngày trong tuần và khung giờ.
+/// daysOfWeek: "1,2,3,4,5" (0 = Chủ nhật). applyOnHoliday: quy tắc CHỈ dùng cho ngày lễ (ưu tiên hơn giá theo thứ).
+model PriceRule {
+  id             Int      @id @default(autoincrement())
+  venueId        Int
+  courtId        Int? // null = áp dụng mọi sân trong cơ sở
+  name           String   @db.VarChar(100)
+  daysOfWeek     String   @default("0,1,2,3,4,5,6") @db.VarChar(20)
+  startTime      String   @db.VarChar(5)
+  endTime        String   @db.VarChar(5)
+  pricePerHour   Int
+  isPeak         Boolean  @default(false)
+  applyOnHoliday Boolean  @default(false)
+  priority       Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  venue Venue  @relation(fields: [venueId], references: [id])
+  court Court? @relation(fields: [courtId], references: [id])
+
+  @@index([venueId])
+}
+
+/// Ngày lễ: venueId = null áp dụng toàn hệ thống, có giá trị = riêng 1 cơ sở
+model Holiday {
+  id      Int    @id @default(autoincrement())
+  date    String @db.VarChar(10) // YYYY-MM-DD
+  name    String @db.VarChar(100)
+  venueId Int?
+
+  venue Venue? @relation(fields: [venueId], references: [id])
+
+  @@unique([date, venueId])
+}
+
+model Promotion {
+  id            Int          @id @default(autoincrement())
+  code          String       @db.VarChar(40)
+  venueId       Int? // null = mã toàn hệ thống (ADMIN tạo), có giá trị = mã riêng của 1 cơ sở
+  name          String       @db.VarChar(150)
+  description   String?      @db.VarChar(255)
+  discountType  DiscountType
+  discountValue Int
+  maxDiscount   Int?
+  minOrderValue Int          @default(0)
+  startDate     DateTime
+  endDate       DateTime
+  usageLimit    Int? // tổng số lượt
+  perUserLimit  Int?         @default(1)
+  usedCount     Int          @default(0)
+  active        Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  bookings Booking[]
+  usages   PromotionUsage[]
+  venue    Venue?           @relation(fields: [venueId], references: [id])
+
+  @@unique([code, venueId])
+}
+
+model PromotionUsage {
+  id          Int      @id @default(autoincrement())
+  promotionId Int
+  userId      Int?
+  bookingId   Int      @unique
+  createdAt   DateTime @default(now())
+
+  promotion Promotion @relation(fields: [promotionId], references: [id])
+  user      User?     @relation(fields: [userId], references: [id])
+  booking   Booking   @relation(fields: [bookingId], references: [id])
+}
+
+model Booking {
+  id              Int           @id @default(autoincrement())
+  code            String        @unique @db.VarChar(20)
+  customerId      Int?
+  guestName       String?       @db.VarChar(120) // khách vãng lai đặt tại quầy
+  guestPhone      String?       @db.VarChar(20)
+  courtId         Int
+  startAt         DateTime
+  endAt           DateTime
+  durationMinutes Int
+  // Giá được "chốt" tại thời điểm đặt — không đổi khi bảng giá cập nhật
+  priceBreakdown  Json
+  subtotal        Int
+  discount        Int           @default(0)
+  total           Int
+  deposit         Int           @default(0)
+  paidAmount      Int           @default(0)
+  promotionId     Int?
+  paymentMethod   PaymentMethod @default(CASH)
+  paymentStatus   PaymentStatus @default(UNPAID)
+  status          BookingStatus @default(PENDING)
+  note            String?       @db.VarChar(500)
+  statusReason    String?       @db.VarChar(255)
+  reminderSentAt  DateTime?
+  createdById     Int?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  customer   User?     @relation("CustomerBookings", fields: [customerId], references: [id])
+  court      Court     @relation(fields: [courtId], references: [id])
+  promotion  Promotion? @relation(fields: [promotionId], references: [id])
+  createdBy  User?     @relation("BookingCreator", fields: [createdById], references: [id])
+  payments   Payment[]
+  logs       BookingLog[]
+  review     Review?
+  promotionUsage PromotionUsage?
+  supportRequests SupportRequest[]
+  notifications Notification[]
+
+  @@index([courtId, startAt, endAt])
+  @@index([customerId])
+  @@index([status])
+}
+
+model BookingLog {
+  id         Int            @id @default(autoincrement())
+  bookingId  Int
+  action     String         @db.VarChar(50)
+  fromStatus BookingStatus?
+  toStatus   BookingStatus?
+  reason     String?        @db.VarChar(255)
+  detail     Json?
+  actorId    Int?
+  createdAt  DateTime       @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  actor   User?   @relation(fields: [actorId], references: [id])
+
+  @@index([bookingId])
+}
+
+model Payment {
+  id                   Int               @id @default(autoincrement())
+  bookingId            Int
+  amount               Int
+  method               PaymentMethod
+  purpose              String            @default("FULL") @db.VarChar(20) // DEPOSIT | FULL | REMAINING
+  status               TransactionStatus @default(PENDING)
+  txnRef               String            @unique @db.VarChar(40) // mã giao dịch nội bộ (vnp_TxnRef)
+  gatewayTransactionNo String?           @db.VarChar(40)
+  bankCode             String?           @db.VarChar(20)
+  responseCode         String?           @db.VarChar(10)
+  receiptNo            String?           @unique @db.VarChar(30)
+  rawResponse          Json?
+  verified             Boolean           @default(false) // đã xác minh chữ ký từ cổng thanh toán
+  note                 String?           @db.VarChar(255)
+  collectedById        Int?
+  paidAt               DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  booking     Booking @relation(fields: [bookingId], references: [id])
+  collectedBy User?   @relation("PaymentCollector", fields: [collectedById], references: [id])
+
+  @@index([bookingId])
+  @@index([status, paidAt])
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  bookingId Int?
+  type      String   @db.VarChar(40)
+  title     String   @db.VarChar(150)
+  body      String   @db.VarChar(500)
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  booking Booking? @relation(fields: [bookingId], references: [id])
+
+  @@index([userId, isRead])
+}
+
+model Review {
+  id        Int      @id @default(autoincrement())
+  bookingId Int      @unique
+  userId    Int
+  venueId   Int
+  courtId   Int
+  rating    Int
+  comment   String?  @db.VarChar(1000)
+  hidden    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+  venue   Venue   @relation(fields: [venueId], references: [id])
+  court   Court   @relation(fields: [courtId], references: [id])
+
+  @@index([venueId])
+}
+
+model SupportRequest {
+  id                Int           @id @default(autoincrement())
+  type              SupportType
+  status            SupportStatus @default(OPEN)
+  bookingId         Int?
+  customerId        Int?
+  content           String        @db.VarChar(1000)
+  requestedStartAt  DateTime?
+  requestedCourtId  Int?
+  requestedDuration Int?
+  venueId           Int?
+  resolutionNote    String?       @db.VarChar(500)
+  handledById       Int?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  booking   Booking? @relation(fields: [bookingId], references: [id])
+  customer  User?    @relation("SupportCustomer", fields: [customerId], references: [id])
+  handledBy User?    @relation("SupportHandler", fields: [handledById], references: [id])
+  venue     Venue?   @relation(fields: [venueId], references: [id])
+
+  @@index([venueId])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  actorId   Int?
+  action    String   @db.VarChar(60)
+  entity    String   @db.VarChar(40)
+  entityId  String?  @db.VarChar(40)
+  detail    Json?
+  ip        String?  @db.VarChar(64)
+  venueId   Int?
+  createdAt DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@index([venueId])
+}
+
+model Setting {
+  key       String   @id @db.VarChar(60)
+  value     Json
+  updatedAt DateTime @updatedAt
+}
